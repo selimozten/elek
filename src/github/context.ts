@@ -3,6 +3,7 @@
  */
 import * as core from "@actions/core";
 import { readFileSync } from "fs";
+import { normalizeProvider } from "../credentials.js";
 import type { GitHubEntityContext, ActionInputs } from "../types.js";
 
 function parseBooleanInput(value: string, defaultValue: boolean): boolean {
@@ -39,7 +40,7 @@ function parseRunTimeoutInput(value: string): number | undefined {
 }
 
 export function parseInputs(): ActionInputs {
-  const provider = core.getInput("provider") || "together";
+  const provider = normalizeProvider(core.getInput("provider")) || "together";
   return {
     provider,
     model: core.getInput("model") || (provider === "together" ? "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast" : ""),
