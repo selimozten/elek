@@ -43,7 +43,7 @@ export function providerKeyEnvVars(provider: string): string[] | undefined {
 }
 
 /** Pi matches provider ids case-insensitively; so must every lookup here. */
-function normalizeProvider(provider: string): string {
+export function normalizeProvider(provider: string): string {
   return provider.trim().toLowerCase();
 }
 

@@ -171,7 +171,11 @@ describe("parseInputs", () => {
     process.env.INPUT_THINKING = "medium";
     delete process.env.INPUT_MODEL;
     expect(parseInputs()).toMatchObject({ provider: "anthropic", model: "", thinking: "medium" });
-    process.env.INPUT_PROVIDER = "together";
+    process.env.INPUT_PROVIDER = " Together ";
+    expect(parseInputs()).toMatchObject({
+      provider: "together",
+      model: "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast",
+    });
     process.env.INPUT_MODEL = "custom";
     expect(parseInputs().model).toBe("custom");
   });
