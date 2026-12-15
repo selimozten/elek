@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { reviewPromptForAttempt, runPiWithTransientRecovery } from "../src/review/run-recovery";
+import { formatTokenLine } from "../src/review/usage";
 import type { PiRunResult } from "../src/types";
 
 function result(overrides: Partial<PiRunResult> = {}): PiRunResult {
@@ -42,6 +43,17 @@ describe("transient review recovery", () => {
       output: "Verdict: approve — no Blocker or Important findings",
       usage: { inputTokens: 150, outputTokens: 30, estimated: true },
     });
+  });
+
+  it("reports retry costs only when both attempts have prices", async () => {
+    const usage = { inputTokens: 100, outputTokens: 50, estimated: false };
+    for (const costUsd of [0.125, undefined]) {
+      const result = await runPiWithTransientRecovery(async attempt => attempt === 0
+        ? { conclusion: "failure", output: "", errorKind: "transport", usage: { ...usage, costUsd } }
+        : { conclusion: "success", output: '{"findings":[]}', usage: { ...usage, costUsd: 0.25 } });
+      expect(result.usage.costUsd).toBe(costUsd === undefined ? undefined : 0.375);
+      expect(formatTokenLine(result.usage).includes("$0.3750")).toBe(costUsd !== undefined);
+    }
   });
 
   it("does not retry an empty model completion", async () => {

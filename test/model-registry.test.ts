@@ -23,12 +23,16 @@ describe("bundled pi model registry", () => {
   it("contains native Together metadata for the production review models", async () => {
     const runtime = await createRuntime(null);
 
+    expect(runtime.getModel("together", "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast")).toMatchObject({
+      provider: "together",
+      reasoning: true,
+    });
     expect(runtime.getModel("together", "moonshotai/Kimi-K3")).toMatchObject({
       id: "moonshotai/Kimi-K3",
       provider: "together",
       reasoning: true,
       contextWindow: 1_048_576,
-      maxTokens: 131_072,
+      maxTokens: 1_048_576,
       cost: {
         input: 3,
         output: 15,

@@ -168,3 +168,16 @@ export async function withGitHubRetry<T>(
     }
   }
 }
+
+/** Retry a failed page without refetching or appending earlier pages. */
+export async function listPages<T>(
+  label: string,
+  request: (options: { page: number; per_page: number }) => Promise<{ data: T[] }>,
+): Promise<T[]> {
+  const items: T[] = [];
+  for (let page = 1; ; page++) {
+    const { data } = await withGitHubRetry(() => request({ page, per_page: 100 }), { label });
+    items.push(...data);
+    if (data.length < 100) return items;
+  }
+}

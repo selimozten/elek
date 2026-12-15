@@ -12,15 +12,15 @@ inputs:
   provider:
     description: "AI provider (anthropic, openai, google, bedrock, deepseek, groq, mistral, together, xai, openrouter, opencode-go, etc.)"
     required: false
-    default: "anthropic"
+    default: "together"
   model:
-    description: "Model identifier (e.g. claude-sonnet-4-6, claude-opus-4-8, gpt-5.5, moonshotai/kimi-k2.7-code). Leave empty for Pi's default model for the provider; opencode, opencode-go and providers without a key input require a model."
+    description: "Together defaults to deepseek-ai/DeepSeek-V4.1-Flash-1017-fast. Other providers use Pi defaults when available. OpenCode and providers without a key input require a model."
     required: false
     default: ""
   thinking:
     description: "Portable pi thinking level: off, minimal, low, medium, high, xhigh, max. Provider adapters map to native efforts."
     required: false
-    default: "medium"
+    default: "high"
 
   # ── API Keys (pass through to pi via standard env vars) ──
   anthropic_api_key:
@@ -89,12 +89,12 @@ outputs:
   comment_id:
     description: "ID of the tracking comment"
     value: ${{ steps.run.outputs.comment_id }}
-  summary:
-    description: "First 1,000 characters of the posted review"
-    value: ${{ steps.run.outputs.summary }}
   input_tokens:
     description: "Input tokens used by the review"
     value: ${{ steps.run.outputs.input_tokens }}
+  cost_usd:
+    description: "Estimated cost in USD from Pi, empty when pricing is unavailable"
+    value: ${{ steps.run.outputs.cost_usd }}
   output_tokens:
     description: "Output tokens used by the review"
     value: ${{ steps.run.outputs.output_tokens }}

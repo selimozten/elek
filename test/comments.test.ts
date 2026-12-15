@@ -311,7 +311,7 @@ describe("comment branding", () => {
 });
 
 describe("review comment context", () => {
-  it("excludes Elek review bodies and inline findings", async () => {
+  it("excludes tracking bodies and keeps prior inline evidence", async () => {
     const comments = await fetchReviewComments(
       {
         rest: {
@@ -343,6 +343,7 @@ describe("review comment context", () => {
 
     expect(comments).toEqual([
       "[Review: COMMENTED]: Claude found a current issue",
+      "[Prior Elek finding src/a.ts:4]: stale Elek inline finding",
       "[src/b.ts:9]: human inline comment",
     ]);
   });

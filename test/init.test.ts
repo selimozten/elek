@@ -23,13 +23,36 @@ describe("elek-init", () => {
     expect(options.writeConfig).toBe(true);
   });
 
-  it("uses Together defaults suitable for cheap max-thinking reviewers", () => {
+  it("defaults to Together DeepSeek Flash with high thinking", () => {
     const options = parseArgs(["--provider=together"]);
 
     expect(options.provider).toBe("together");
-    expect(options.model).toBe("moonshotai/Kimi-K2.7-Code");
+    expect(options.model).toBe("deepseek-ai/DeepSeek-V4.1-Flash-1017-fast");
     expect(options.secret).toBe("TOGETHER_API_KEY");
-    expect(options.thinking).toBe("max");
+    expect(options.thinking).toBe("high");
+  });
+
+  it("inherits the Action model unless the workflow pins it", () => {
+    const workflow = renderWorkflow(parseArgs([]));
+    expect(workflow).toContain("together_api_key:");
+    expect(workflow).not.toContain("model:");
+    expect(renderWorkflow(parseArgs(["--model", "custom"]))).toContain("model: custom");
+    expect(renderWorkflow(parseArgs(["--model", parseArgs([]).model]))).toContain("model: deepseek-ai/");
+  });
+
+  it("previews both files as JSON without writing anything", () => {
+    const dir = mkdtempSync(join(tmpdir(), "elek-init-preview-"));
+    try {
+      const result = Bun.spawnSync(["node", join(process.cwd(), "bin/elek-init.mjs"), "--dry-run=json"], { cwd: dir });
+      expect(result.exitCode).toBe(0);
+      const plan = JSON.parse(result.stdout.toString());
+      expect(plan.files).toEqual(planFiles(parseArgs([])));
+      expect(plan.secret).toBe("TOGETHER_API_KEY");
+      expect(existsSync(join(dir, ".github"))).toBe(false);
+      expect(existsSync(join(dir, ".elek.yml"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("uses OpenCode Go defaults with the shared OpenCode key", () => {
@@ -94,10 +117,8 @@ describe("elek-init", () => {
 
     expect(config).not.toContain("review_strategy");
     expect(config).toContain("severity_threshold: important");
-    expect(config).toContain("knowledge_paths:");
-    expect(config).toContain("AGENTS.md");
-    expect(config).toContain("CONTRIBUTING.md");
-    expect(config).toContain("ignore_paths:");
+    expect(config).not.toContain("knowledge_paths:");
+    expect(config).not.toContain("ignore_paths:");
     expect(config).toContain("instructions:");
     expect(config).toContain("security-sensitive behavior changes");
   });

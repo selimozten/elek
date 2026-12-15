@@ -16,8 +16,6 @@ import {
   formatConfigAuditLog,
   loadBaseBranchElekConfig,
   loadBaseBranchRepoKnowledge,
-  loadElekConfig,
-  loadRepoKnowledge,
 } from "../config.js";
 import { isActorAuthorized, shouldReview } from "../github/trigger.js";
 import { credentialPreflight, missingModelProblem } from "../credentials.js";
@@ -36,10 +34,8 @@ import { spinnerHeader } from "../github/spinner.js";
 import type { PiRunResult } from "../types.js";
 import { reviewPromptForAttempt, runPiWithTransientRecovery } from "../review/run-recovery.js";
 import { formatTokenLine, modelLabelFor } from "../review/usage.js";
-import { parseReviewFindings } from "../review/findings.js";
-import { preparePublicReviewOutput, reviewConclusion } from "../review/public-output.js";
-import { inlineReviewBufferFromFindings } from "../review/inline-fallback.js";
-import { sanitize } from "../review/host-output.js";
+import { prepareReview, reviewPages } from "../review/findings.js";
+import { reviewConclusion } from "../review/public-output.js";
 
 /** Request used when the workflow does not set a prompt. */
 const DEFAULT_REVIEW_REQUEST =
@@ -49,7 +45,6 @@ const DEFAULT_REVIEW_REQUEST =
 function skip(message: string): void {
   console.log(message);
   core.setOutput("conclusion", "skipped");
-  core.setOutput("summary", message);
 }
 
 async function run(): Promise<void> {
@@ -118,7 +113,6 @@ async function run(): Promise<void> {
   }
   if (credentials.action === "fail") {
     core.setOutput("conclusion", "failure");
-    core.setOutput("summary", credentials.message);
     core.setFailed(credentials.message);
     return;
   }
@@ -128,19 +122,17 @@ async function run(): Promise<void> {
   const modelProblem = missingModelProblem(inputs.provider, inputs.model);
   if (modelProblem) {
     core.setOutput("conclusion", "failure");
-    core.setOutput("summary", modelProblem);
     core.setFailed(modelProblem);
     return;
   }
 
   // ── Phase 2: Config ──────────────────────────────────────────────────
-  // Policy and knowledge come from the base branch so a PR cannot weaken
-  // its own review. Without a base-branch config, the checkout's applies.
+  // A missing policy must never switch the source of guidance to the PR checkout.
   const warnConfig = (message: string) => console.warn(`[config] ${message}`);
   const baseConfig = loadBaseBranchElekConfig(inputs.configPath, context.pr.baseRef, warnConfig);
-  const repoConfig = baseConfig.loaded
-    ? loadBaseBranchRepoKnowledge(baseConfig.config, context.pr.baseRef, warnConfig)
-    : loadRepoKnowledge(loadElekConfig(inputs.configPath, warnConfig), warnConfig);
+  const disabled = /^(none|off|false)$/i.test(inputs.configPath.trim());
+  const repoConfig = disabled ? baseConfig.config
+    : loadBaseBranchRepoKnowledge(baseConfig.config, context.pr.baseRef, warnConfig);
   const effectiveRepoConfig = {
     ...repoConfig,
     severityThreshold: inputs.severityThreshold || repoConfig.severityThreshold,
@@ -148,7 +140,7 @@ async function run(): Promise<void> {
   console.log(formatConfigAuditLog(
     inputs.configPath,
     effectiveRepoConfig,
-    baseConfig.loaded ? "base-branch-policy+base-branch-knowledge" : "checked-out-guidance-only",
+    baseConfig.loaded ? "base-branch-policy+base-branch-knowledge" : "base-branch-knowledge",
   ));
 
   const userRequest = inputs.prompt || DEFAULT_REVIEW_REQUEST;
@@ -257,33 +249,16 @@ async function run(): Promise<void> {
   }
 
   console.log(`── pi ${result.conclusion === "success" ? "completed" : "failed"} ──`);
-  const safeOutput = sanitize(result.output);
-  const publicReview = preparePublicReviewOutput(result.output, result.conclusion);
+  const publicReview = prepareReview(result.output, result.conclusion);
   const publicOutput = publicReview.body;
   const publicConclusion =
     result.conclusion === "success" && publicReview.usable ? "success" : "failure";
-  if (publicReview.filtered) {
-    console.warn(
-      `[review-output] filtered internal delivery text from public review ` +
-      `(removed_paragraphs=${publicReview.removedParagraphs})`,
-    );
-  }
-  const parsedFindings = parseReviewFindings(publicOutput);
+  if (publicReview.filtered) console.warn("[review-output] Discarded invalid review content.");
   const tokenLine = formatTokenLine(result.usage);
-  if (result.output) {
-    console.log(safeOutput.substring(0, 500) + (safeOutput.length > 500 ? "..." : ""));
-  }
   console.log(tokenLine);
 
   // ── Phase 5: Post the review ─────────────────────────────────────────
-  // GitHub's hard limit on issue/PR comments is 65,536 chars; leave
-  // headroom for the wrapper (header, signature, links).
-  const MAX_REVIEW_CHARS = 60_000;
-  const truncate = (s: string) =>
-    s.length > MAX_REVIEW_CHARS
-      ? `${s.slice(0, MAX_REVIEW_CHARS)}\n\n_…review truncated, ${s.length - MAX_REVIEW_CHARS} chars omitted_`
-      : s;
-
+  const [firstPage, ...remainingPages] = reviewPages(publicOutput);
   let reviewBody = "";
   let reviewDelivered = false;
   if (commentId) {
@@ -292,7 +267,7 @@ async function run(): Promise<void> {
         ? spinnerHeader(modelLabel, "analysis complete")
         : spinnerHeader(modelLabel, "encountered an issue"),
       "",
-      truncate(publicOutput),
+      firstPage,
       "",
       `_${tokenLine}_`,
       "",
@@ -316,7 +291,7 @@ async function run(): Promise<void> {
       await createPRReview(
         octokit,
         context,
-        `${truncate(publicOutput)}\n\n_${tokenLine}_`,
+        `${firstPage}\n\n_${tokenLine}_`,
         publicConclusion,
         modelLabel,
       );
@@ -326,13 +301,23 @@ async function run(): Promise<void> {
     }
   }
 
+  if (reviewDelivered) {
+    try {
+      for (const page of remainingPages) {
+        await createPRReview(octokit, context, "## Findings (continued)\n\n" + page, publicConclusion, modelLabel);
+      }
+    } catch (err) {
+      console.warn("Could not post the rest of the review:", (err as Error).message);
+      reviewDelivered = false;
+    }
+  }
+
   // ── Phase 5b: Post structured inline findings ────────────────────────
   let inlineSummary: PostSummary = { posted: 0, skipped: 0, failed: 0 };
-  const inlineBuffer = inlineReviewBufferFromFindings(parsedFindings);
-  if (inlineBuffer.trim()) {
+  if (reviewDelivered && publicReview.inline.length) {
     try {
       inlineSummary = await postBuffered({
-        readBuffer: () => inlineBuffer,
+        entries: publicReview.inline.map(entry => ({ ...entry, commit_id: context.pr.headSha || undefined })),
         octokit: octokit.rest,
         env: {
           repoOwner: context.repo.owner,
@@ -370,9 +355,9 @@ async function run(): Promise<void> {
   const finalConclusion = reviewConclusion(result.conclusion, publicReview.usable, reviewDelivered);
   core.setOutput("conclusion", finalConclusion);
   core.setOutput("comment_id", commentId ? String(commentId) : "");
-  core.setOutput("summary", publicOutput.substring(0, 1000));
   core.setOutput("input_tokens", String(result.usage.inputTokens));
   core.setOutput("output_tokens", String(result.usage.outputTokens));
+  core.setOutput("cost_usd", result.usage.costUsd?.toString() ?? "");
 
   if (finalConclusion === "failure") {
     core.setFailed(

@@ -1,7 +1,3 @@
-/**
- * Tests for the post-step that drains the inline-comment buffer.
- * Uses an in-memory file double so we never touch /tmp.
- */
 import { describe, it, expect } from "bun:test";
 import {
   commentableLinesForPatch,
@@ -18,7 +14,7 @@ function makeDeps(overrides: Partial<PostBufferedDeps> = {}): {
   return {
     calls,
     deps: {
-      readBuffer: () => "",
+      entries: [],
       octokit: {
         pulls: {
           createReviewComment: async (args: unknown) => {
@@ -73,39 +69,24 @@ describe("postBuffered", () => {
     expect(lines.RIGHT.size).toBe(0);
   });
 
-  it("does nothing when the buffer is empty", async () => {
+  it("does nothing when there are no findings", async () => {
     const { deps, calls } = makeDeps();
     const summary = await postBuffered(deps);
     expect(summary).toMatchObject({ posted: 0, skipped: 0, failed: 0 });
     expect(calls.length).toBe(0);
   });
 
-  it("skips entries where confirmed===false (explicit opt-out)", async () => {
-    const buffer = [
-      JSON.stringify({ path: "src/a.ts", line: 1, body: "real", confirmed: undefined }),
-      JSON.stringify({ path: "src/b.ts", line: 2, body: "do not post", confirmed: false }),
-    ].join("\n") + "\n";
-
-    const { deps, calls } = makeDeps({ readBuffer: () => buffer });
-    const summary = await postBuffered(deps);
-
-    expect(summary.posted).toBe(1);
-    expect(summary.skipped).toBe(1);
-    expect(calls.length).toBe(1);
-    expect((calls[0].args as Record<string, unknown>).path).toBe("src/a.ts");
-  });
-
   it("continues posting after a single entry fails", async () => {
-    const buffer = [
-      JSON.stringify({ path: "src/a.ts", line: 1, body: "first" }),
-      JSON.stringify({ path: "src/b.ts", line: 999, body: "bad line" }),
-      JSON.stringify({ path: "src/c.ts", line: 3, body: "third" }),
-    ].join("\n") + "\n";
+    const entries: PostBufferedDeps["entries"] = [
+      { path: "src/a.ts", line: 1, body: "first" },
+      { path: "src/b.ts", line: 999, body: "bad line" },
+      { path: "src/c.ts", line: 3, body: "third" },
+    ];
 
     const calls: { args: unknown }[] = [];
     let n = 0;
     const deps: PostBufferedDeps = {
-      readBuffer: () => buffer,
+      entries,
       octokit: {
         pulls: {
           createReviewComment: async (args: unknown) => {
@@ -126,13 +107,13 @@ describe("postBuffered", () => {
     expect(calls.length).toBe(3); // all three were attempted
   });
 
-  it("posts each buffered entry as a PR review comment", async () => {
-    const buffer = [
-      JSON.stringify({ path: "src/a.ts", line: 10, body: "nit" }),
-      JSON.stringify({ path: "src/b.ts", startLine: 5, line: 8, body: "logic", side: "LEFT" }),
-    ].join("\n") + "\n";
+  it("posts each entry as a PR review comment", async () => {
+    const entries: PostBufferedDeps["entries"] = [
+      { path: "src/a.ts", line: 10, body: "nit" },
+      { path: "src/b.ts", startLine: 5, line: 8, body: "logic", side: "LEFT" },
+    ];
 
-    const { deps, calls } = makeDeps({ readBuffer: () => buffer });
+    const { deps, calls } = makeDeps({ entries });
     const summary = await postBuffered(deps);
 
     expect(summary.posted).toBe(2);
@@ -161,14 +142,14 @@ describe("postBuffered", () => {
     });
   });
 
-  it("posts buffered entries as one PR review when supported", async () => {
-    const buffer = [
-      JSON.stringify({ path: "src/a.ts", line: 10, body: "nit" }),
-      JSON.stringify({ path: "src/b.ts", startLine: 5, line: 8, body: "logic", side: "LEFT" }),
-    ].join("\n") + "\n";
+  it("posts entries as one PR review when supported", async () => {
+    const entries: PostBufferedDeps["entries"] = [
+      { path: "src/a.ts", line: 10, body: "nit" },
+      { path: "src/b.ts", startLine: 5, line: 8, body: "logic", side: "LEFT" },
+    ];
 
     const groupedCalls: { args: unknown }[] = [];
-    const { deps, calls } = makeDeps({ readBuffer: () => buffer });
+    const { deps, calls } = makeDeps({ entries });
     deps.octokit.pulls.createReview = async (args: unknown) => {
       groupedCalls.push({ args });
       return { data: { id: 123 } };
@@ -209,15 +190,15 @@ describe("postBuffered", () => {
   });
 
   it("falls back to individual comments when grouped review creation fails", async () => {
-    const buffer = [
-      JSON.stringify({ path: "src/a.ts", line: 10, body: "first" }),
-      JSON.stringify({ path: "src/b.ts", line: 12, body: "second" }),
-    ].join("\n") + "\n";
+    const entries: PostBufferedDeps["entries"] = [
+      { path: "src/a.ts", line: 10, body: "first" },
+      { path: "src/b.ts", line: 12, body: "second" },
+    ];
 
     const groupedCalls: { args: unknown }[] = [];
     const logs: string[] = [];
     const { deps, calls } = makeDeps({
-      readBuffer: () => buffer,
+      entries,
       log: (msg) => logs.push(msg),
     });
     deps.octokit.pulls.createReview = async (args: unknown) => {
@@ -233,15 +214,15 @@ describe("postBuffered", () => {
     expect(logs.some((msg) => msg.includes("falling back"))).toBe(true);
   });
 
-  it("skips buffered entries that do not anchor to PR diff lines when file data is available", async () => {
-    const buffer = [
-      JSON.stringify({ path: "src/a.ts", line: 11, body: "valid" }),
-      JSON.stringify({ path: "src/a.ts", line: 50, body: "invalid" }),
-      JSON.stringify({ path: "src/missing.ts", line: 1, body: "missing" }),
-    ].join("\n") + "\n";
+  it("skips entries that do not anchor to PR diff lines when file data is available", async () => {
+    const entries: PostBufferedDeps["entries"] = [
+      { path: "src/a.ts", line: 11, body: "valid" },
+      { path: "src/a.ts", line: 50, body: "invalid" },
+      { path: "src/missing.ts", line: 1, body: "missing" },
+    ];
 
     const { deps, calls } = makeDeps({
-      readBuffer: () => buffer,
+      entries,
     });
     deps.octokit.pulls.listFiles = async () => ({
       data: [
@@ -264,9 +245,9 @@ describe("postBuffered", () => {
   it("skips duplicate elek findings already posted on the PR", async () => {
     const entry = { path: "src/a.ts", line: 10, body: "same finding" };
     const findingId = stableInlineFindingId(entry);
-    const buffer = JSON.stringify(entry) + "\n";
+    const entries = [entry];
 
-    const { deps, calls } = makeDeps({ readBuffer: () => buffer });
+    const { deps, calls } = makeDeps({ entries });
     deps.octokit.pulls.listReviewComments = async () => ({
       data: [{ body: `same finding\n\n<!-- elek-finding:v1 id=${findingId} -->` }],
     });

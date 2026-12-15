@@ -3,13 +3,9 @@
  */
 import type { GitHubEntityContext } from "../types.js";
 import { getGitDiff } from "./git.js";
-import { findingValidationBullets, reviewLensLines } from "../review/contract.js";
+import { REVIEW_RESPONSE } from "../review/contract.js";
 import { formatConfigPromptBlock, type ElekConfig } from "../config.js";
-import {
-  DEFAULT_REVIEW_PATCH_OMIT_PATTERNS,
-  diffPromptBudgetChars,
-  formatChangedFilesForPrompt,
-} from "../review/diff-context.js";
+import { listPages } from "./retry.js";
 
 type MinimalOctokit = {
   rest: {
@@ -39,7 +35,7 @@ export interface GitHubData {
 }
 
 /**
- * Fetch the PR diff and recent conversation for the review prompt.
+ * Fetch the PR diff and conversation for the review prompt.
  */
 export async function fetchGitHubData(
   context: GitHubEntityContext,
@@ -84,22 +80,17 @@ export async function fetchGitHubData(
     throw new Error("Authoritative PR diff unavailable from both the checkout and GitHub");
   }
 
-  // Fetch recent comments via GitHub API for additional context
   if (octokit) {
     try {
-      const { data: comments } = await octokit.rest.issues.listComments({
-        owner: context.repo.owner,
-        repo: context.repo.repo,
-        issue_number: context.entityNumber,
-        per_page: 20,
-        sort: "created",
-        direction: "desc",
-      });
-
-      base.comments = (comments as Array<{ body?: string; user?: { login?: string } }>)
-        .filter((c) => !!c.body && !ELEK_COMMENT_SIGNATURE_RE.test(c.body))
-        .map((c) => `[${c.user?.login || "unknown"}]: ${c.body}`)
-        .reverse();
+      const comments = await listPages<{ body?: string; user?: { login?: string } }>(
+        "listComments", (pagination) => octokit.rest.issues.listComments({
+          owner: context.repo.owner, repo: context.repo.repo, issue_number: context.entityNumber,
+          ...pagination,
+        }),
+      );
+      base.comments = comments
+        .filter(c => c.body?.trim() && !ELEK_COMMENT_SIGNATURE_RE.test(c.body) && !c.user?.login?.endsWith("[bot]"))
+        .map(c => `[${c.user?.login || "unknown"}]: ${c.body}`);
     } catch (err) {
       console.warn("Could not fetch comments:", err);
     }
@@ -141,26 +132,7 @@ export function buildPrompt(
 
   // ── Diff ──
   if (data.diff) {
-    const reservedChars =
-      data.body.length +
-      data.comments.join("\n").length +
-      data.reviewComments.join("\n").length +
-      (options.repoConfig ? formatConfigPromptBlock(options.repoConfig).join("\n").length : 0) +
-      userRequest.length +
-      30_000;
-    parts.push("<changed_files>");
-    parts.push("```diff");
-    parts.push(formatChangedFilesForPrompt(
-      data.diff,
-      diffPromptBudgetChars(modelLabel, reservedChars),
-      {
-        omitPatchPatterns: [
-          ...DEFAULT_REVIEW_PATCH_OMIT_PATTERNS,
-          ...(options.repoConfig?.ignorePaths ?? []),
-        ],
-      },
-    ));
-    parts.push("```");
+    parts.push("<changed_files>", "```diff", data.diff, "```");
     parts.push("</changed_files>");
     parts.push("");
   }
@@ -226,51 +198,10 @@ export function buildPrompt(
   parts.push("");
   parts.push("3. **Use tools to gather context** — Use the read, grep, find, and ls tools to inspect files referenced in the diff. Do not claim tests passed unless the prompt, comments, or workflow logs provide that evidence.");
   parts.push("");
-  parts.push("4. **Provide your review** — Be specific:");
-  parts.push("   - Reference exact file paths and line numbers");
-  parts.push("   - Prioritize by severity: 🔴 Blocker → 🟡 Important → 🟢 Nit");
-  parts.push("   - Report only high-confidence findings that pass every acceptance gate.");
-  parts.push(`   ${commentId ? "ALL feedback goes into your comment. Your console output is NOT visible to anyone." : ""}`);
+  parts.push("4. Trace changed behavior through callers, return values, failure paths and tests. Apply relevant repository instructions and verify the evidence before reporting.");
+  parts.push("Report only high-confidence findings caused by this change. Exclude speculative, cosmetic, duplicate and pre-existing issues.");
+  parts.push("Do not modify files, run commands, stage, commit, or push. Leave review feedback only.");
+  parts.push("", ...REVIEW_RESPONSE);
   parts.push("");
-
-  parts.push("### Review lenses");
-  parts.push("");
-  parts.push(...reviewLensLines());
-  parts.push("");
-
-  parts.push("### Finding acceptance gates");
-  parts.push("");
-  parts.push(...findingValidationBullets());
-  parts.push("");
-
-  parts.push("### Editing boundary");
-  parts.push("");
-  parts.push("- Do not modify files, run commands, stage, commit, or push. Leave review feedback only.");
-  parts.push("");
-  // ── Output format ──
-  parts.push("### Response format");
-  parts.push("");
-  parts.push("Return a concise GitHub review with this shape:");
-  parts.push("");
-  parts.push("```markdown");
-  parts.push("## Findings");
-  parts.push("");
-  parts.push("### 🔴 Blocker");
-  parts.push("- `<path>:<line>` — <what is wrong>. <why it matters>.");
-  parts.push("");
-  parts.push("### 🟡 Important");
-  parts.push("- `<path>:<line>` — <what is wrong>. <why it matters>.");
-  parts.push("");
-  parts.push("### 🟢 Nit");
-  parts.push("- `<path>:<line>` — <what is wrong>. <why it matters>.");
-  parts.push("```");
-  parts.push("");
-  parts.push("Omit empty severity headings. Omit Nit findings when the severity threshold is important.");
-  parts.push("Cite only paths and lines visible in the supplied diff.");
-  parts.push("Do not add a summary, recommendations, validation notes, process notes, or a footer.");
-  parts.push("If no finding survives, return only:");
-  parts.push("## Findings");
-  parts.push("No high-confidence Important or Blocker findings.");
-
   return parts.join("\n");
 }

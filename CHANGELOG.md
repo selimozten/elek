@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Migration** — The Action defaults to Together, `deepseek-ai/DeepSeek-V4.1-Flash-1017-fast`
+  and high thinking. To retain the former defaults, set `provider: anthropic`
+  and `thinking: medium`. Set `model` explicitly to pin your choice.
+- Pi 1.10.0 receives the full available diff, discussion and base-branch guidance.
+  `ignore_paths` no longer excludes patches from provider input. This can
+  increase token usage. Use `knowledge_paths: []` to exclude guidance files.
+- Elek renders the main review and inline comments from structured findings.
+  Missing or invalid locations no longer discard a finding.
+- Removed the `summary` Action output. The review stays on GitHub. The
+  workflow log records skip reasons.
+
+### Added
+
+- `cost_usd` and the review footer report estimated cost when available.
+- `elek-init --dry-run=json` previews generated files without writing them.
+
 ## [1.4.0] - 2026-11-05
 
 ### Security

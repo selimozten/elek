@@ -41,11 +41,11 @@ See it review a real tenant-isolation regression in
 From your repository root, run:
 
 ```bash
-npx --package github:selimozten/elek elek-init --provider deepseek
+npx --package github:selimozten/elek elek-init
 ```
 
 This writes `.github/workflows/elek.yml` and `.elek.yml`. Add the repository
-secret `DEEPSEEK_API_KEY`, commit both files, and open a PR.
+secret `TOGETHER_API_KEY`, commit both files, and open a PR.
 
 To use another provider, pass `--provider` and optionally `--model`:
 
@@ -55,7 +55,8 @@ npx --package github:selimozten/elek elek-init --provider openrouter --model moo
 ```
 
 `elek-init --help` lists every flag. It refuses to overwrite existing files
-unless you pass `--force`.
+unless you pass `--force`. Use `--dry-run=json` to inspect the planned files
+and secret name without writing anything.
 
 ## Manual workflow
 
@@ -86,25 +87,25 @@ jobs:
           fetch-depth: 0
       - uses: selimozten/elek@v1
         with:
-          deepseek_api_key: ${{ secrets.DEEPSEEK_API_KEY }}
-          provider: deepseek
-          model: deepseek-v4-pro
-          thinking: high
+          together_api_key: ${{ secrets.TOGETHER_API_KEY }}
+          provider: together
 ```
 
 `fetch-depth: 0` lets elek build the diff and read the base-branch config from
-the checkout.
+the checkout. Omit `model` to follow the Together default in the Action
+version you run. A moving tag picks up new defaults when its maintainer
+updates that tag. A commit SHA keeps the same defaults.
 
 ## Inputs
 
 | Input | Default | Description |
 |---|---|---|
-| `provider` | `anthropic` | Any Pi provider, for example `deepseek`, `openrouter`, `openai`, `google`, `opencode-go`. |
-| `model` | Pi's default for the provider | Model ID, for example `deepseek-v4-pro` or `claude-sonnet-4-6`. Required for `opencode`, `opencode-go`, and providers without a key input. |
-| `thinking` | `medium` | Pi thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. |
+| `provider` | `together` | Any Pi provider, for example `deepseek`, `openrouter`, `openai`, `google`, `opencode-go`. |
+| `model` | `deepseek-ai/DeepSeek-V4.1-Flash-1017-fast` for Together, otherwise Pi's provider default | Model ID, for example `deepseek-v4-pro` or `claude-sonnet-4-6`. Required for `opencode`, `opencode-go`, and providers without a key input. |
+| `thinking` | `high` | Pi thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. |
 | `*_api_key` | none | The key for your provider. See [Providers](#providers). |
 | `github_token` | `${{ github.token }}` | Token elek uses to post comments. The model never sees it. |
-| `prompt` | built-in request | Replaces the default review request. The safety rules, review lenses, and response format still apply. |
+| `prompt` | built-in request | Replaces the default review request. The safety rules and response format still apply. |
 | `run_timeout_seconds` | `0` | Stop the model run after this many seconds and report a failure. `0` means no timeout. |
 | `config_path` | `.elek.yml` | Repository config file. Set `none`, `off`, or `false` to disable it. |
 | `sticky_comment` | `true` | Show live progress and the review in one tracking comment. With `false`, elek posts a PR review only. |
@@ -117,15 +118,6 @@ the checkout.
 ```yaml
 severity_threshold: important
 
-knowledge_paths:
-  - AGENTS.md
-  - CONTRIBUTING.md
-  - docs/ARCHITECTURE.md
-
-ignore_paths:
-  - docs/**
-  - "*.md"
-
 instructions:
   - Treat auth and permission changes as security-sensitive.
   - Require tests for parser and config changes.
@@ -134,17 +126,20 @@ instructions:
 | Key | Description |
 |---|---|
 | `severity_threshold` | Lowest severity to report. The `severity_threshold` input overrides it. |
-| `knowledge_paths` | Repository docs to include as project context. When unset, elek tries `AGENTS.md`, `CONTRIBUTING.md`, `docs/ARCHITECTURE.md`, and `docs/adr`. elek caps the file count and size. |
-| `ignore_paths` | Globs whose patches elek leaves out of the prompt. elek still reports a finding in an ignored path that breaks something elsewhere. |
+| `knowledge_paths` | Replace the default guidance paths. Use `[]` to load no guidance files. |
+| `ignore_paths` | Ask the model to skip findings confined to these globs. Elek still sends these patches to the provider. |
 | `instructions` | Extra review rules for your repository. |
 
-On a pull request, elek reads `.elek.yml` and the knowledge files from the base
-branch. If elek cannot load `.elek.yml` from the base branch, for example
-because the base branch has none, it uses the checked-out `.elek.yml` and
-knowledge files instead. Commit `.elek.yml` to your default branch so PRs
-cannot change their own review policy. elek
-fails the run when the config file has malformed YAML, so a typo cannot drop
-your policy without notice. Unknown keys log a warning.
+Elek reads policy and guidance only from the base branch. Missing policy uses
+the defaults. Malformed YAML fails the run. Unknown keys produce a warning.
+
+Default guidance includes `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`,
+`docs/ARCHITECTURE.md`, `docs/adr` and `SKILL.md` files under `.agents/skills`,
+`.claude/skills` and `.pi/skills`. Elek reads skill text without running scripts.
+Set `config_path: none` to disable both policy and guidance loading.
+
+Elek sends the complete available diff, discussion and guidance to the provider.
+Large reviews can cost more or exceed the model's context window.
 
 ## Providers
 
@@ -174,7 +169,7 @@ For Amazon Bedrock, set `AWS_REGION`, `AWS_ACCESS_KEY_ID`, and
 |---|---|
 | `conclusion` | `success`, `failure`, or `skipped`. |
 | `comment_id` | ID of the tracking comment. |
-| `summary` | First 1,000 characters of the posted review. |
+| `cost_usd` | Estimated USD cost from Pi, empty when pricing is unavailable. |
 | `input_tokens` | Input tokens the review used. |
 | `output_tokens` | Output tokens the review used. |
 
@@ -208,16 +203,15 @@ you mark it ready for review.
 a warning and a `skipped` conclusion. elek also skips runs that a bot triggers
 or that a user who is not a repository owner, member, or collaborator triggers.
 
-**What does a review cost?** elek prints the token counts in the review footer
-and in the `input_tokens` and `output_tokens` outputs. Multiply them by your
-provider's prices. When the provider reports no usage, elek estimates the
-counts from the prompt and response length and labels the line as estimated.
+**What does a review cost?** The footer gives token counts and a cost estimate
+when Pi reports prices for all turns. The estimate includes a transport retry.
+Use the provider's billing records for the actual charge.
 
-**What does the model check?** Every review applies two lenses. The risk lens
-looks for bugs, security holes, breaking behavior, and side effects. The design
-lens looks for structural regressions and needless complexity. The model then
-drops findings it cannot verify against the changed code. `prompt` changes the
-request but not these rules.
+**What does the model check?** Elek asks the model to trace changed behavior
+through callers and tests. Each finding explains the evidence, impact and fix.
+The main review includes findings even when GitHub cannot attach an inline
+comment. An invalid response fails the run. Only an explicit empty list
+reports a clean review.
 
 **Why are comments from `github-actions[bot]`?** The default `GITHUB_TOKEN`
 posts as that account. If you pass a GitHub App or bot token as `github_token`,

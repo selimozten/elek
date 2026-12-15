@@ -53,5 +53,6 @@ export interface PiRunResult {
     outputTokens: number;
     /** No provider usage was reported; counts come from prompt/output length. */
     estimated: boolean;
+    costUsd?: number;
   };
 }

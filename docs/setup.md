@@ -15,7 +15,7 @@ reference.
 From your repository root, run:
 
 ```bash
-npx --package github:selimozten/elek elek-init --provider deepseek
+npx --package github:selimozten/elek elek-init
 ```
 
 `elek-init` writes `.github/workflows/elek.yml` and `.elek.yml`. It refuses to
@@ -57,10 +57,16 @@ For Amazon Bedrock, set `AWS_REGION`, `AWS_ACCESS_KEY_ID`, and
 
 ## Pick a model
 
-Use the provider's model ID. These are common review choices:
+The starter selects Together with high thinking. It omits `model` so updates
+to the Action tag can change the default. Pass `--model` to pin an ID.
+Use `elek-init --dry-run=json` to inspect the workflow before writing it.
+
+If you previously relied on the implicit Anthropic provider, set
+`provider: anthropic` explicitly. Set `thinking: medium` to keep the old level.
 
 | Provider | Model |
 |---|---|
+| Together | `deepseek-ai/DeepSeek-V4.1-Flash-1017-fast` |
 | DeepSeek | `deepseek-v4-pro` |
 | OpenRouter | `moonshotai/kimi-k2.7-code` |
 | OpenAI | `gpt-5.5` |
@@ -77,7 +83,7 @@ Commit the workflow and open a non-draft pull request. On each run, elek:
 
 1. Posts a tracking comment with a progress checklist.
 2. Runs one read-only Pi session on the diff.
-3. Replaces the checklist with the review and a token usage line.
+3. Replaces the checklist with the review, token counts and any cost estimate.
 4. Posts inline comments on the changed lines it found issues in.
 
 On later pushes, elek reuses its tracking comment and skips inline findings it
@@ -104,7 +110,7 @@ jobs:
 
 ### The run was skipped
 
-The `summary` output and the log say why. elek skips:
+The workflow log gives the reason. elek skips:
 
 - events other than `pull_request` opened, synchronize, reopened, or
   ready_for_review;
@@ -122,7 +128,7 @@ out with `fetch-depth: 0`.
 
 The key input is empty on a same-repository run. Add the repository secret and
 pass it with the matching input, for example
-`deepseek_api_key: ${{ secrets.DEEPSEEK_API_KEY }}`. elek checks the key
+`together_api_key: ${{ secrets.TOGETHER_API_KEY }}`. elek checks the key
 before it posts anything.
 
 ### The review never posts

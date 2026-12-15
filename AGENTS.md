@@ -6,9 +6,10 @@ Instructions for coding agents working in this repository.
 
 Elek is a self-hosted composite GitHub Action that wraps the Pi CLI. Read
 `src/entrypoints/run.ts` before changing the review flow. On a non-draft
-`pull_request` event, one model session reviews the diff with the built-in
-risk and design lenses. The host sanitizes the final answer and posts GitHub
-comments through Octokit. There is no hosted service.
+`pull_request` event, one model session reviews the full diff and repository
+context. Read `src/review/contract.ts` and `src/review/findings.ts` together
+when changing the JSON response. The host validates findings, renders Markdown
+and posts through Octokit. Load policy and skill text from the base branch only.
 
 Pi gets only its native `read`, `grep`, `find`, and `ls` tools, and runs in
 a copy of the checkout's tracked files (`src/review-workspace.ts`) with no
@@ -38,10 +39,10 @@ problem that the existing inputs and `.elek.yml` cannot solve.
   leave a noninteractive CLI waiting for input.
 - Await the final progress update before publishing the review so it cannot
   overwrite the final comment.
-- Pi requires a model with `--provider`. With no model input, Elek passes
-  neither flag and forwards only the selected provider's key, so Pi starts on
-  its own default model for that provider. Providers Elek has no key input for
-  need an explicit model.
+- Together uses Elek's default model when `model` is absent. Keep the starter
+  workflow free of a model pin unless the user specifies one. For other
+  supported providers with a Pi default, omit both CLI flags when the model
+  input is empty. Forward only the selected provider's credentials.
 - Keep `package-lock.json` synchronized with `package.json`. The Action uses
   `npm ci --omit=dev`; CI installs and audits the same lockfile on Node 24.
 

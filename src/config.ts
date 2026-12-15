@@ -1,4 +1,4 @@
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "fs";
+import { realpathSync } from "fs";
 import { isAbsolute, relative, resolve, sep } from "path";
 import { execFileSync } from "child_process";
 import { parse as parseYaml } from "yaml";
@@ -16,7 +16,6 @@ export interface ElekConfig {
 export interface RepoKnowledgeFile {
   path: string;
   text: string;
-  truncated: boolean;
 }
 
 export interface ElekConfigLoadResult {
@@ -45,14 +44,10 @@ const KEY_MAP: Record<string, ElekConfigKey> = {
 };
 
 const SEVERITIES = new Set(["critical", "important", "minor"]);
-const MAX_CONFIG_BYTES = 1024 * 1024;
-const MAX_PROMPT_LIST_ITEMS = 50;
-const MAX_PROMPT_ENTRY_CHARS = 500;
-const MAX_KNOWLEDGE_FILES = 16;
-const MAX_KNOWLEDGE_FILE_BYTES = 80_000;
-const MAX_KNOWLEDGE_TOTAL_BYTES = 240_000;
-const MAX_KNOWLEDGE_DEPTH = 4;
-const DEFAULT_KNOWLEDGE_PATHS = ["AGENTS.md", "CONTRIBUTING.md", "docs/ARCHITECTURE.md", "docs/adr"];
+const SKILL_DIRS = [".agents/skills", ".claude/skills", ".pi/skills"];
+const DEFAULT_KNOWLEDGE_PATHS = [
+  "AGENTS.md", "CLAUDE.md", ...SKILL_DIRS, "CONTRIBUTING.md", "docs/ARCHITECTURE.md", "docs/adr",
+];
 const KNOWLEDGE_FILE_EXTENSIONS = new Set([".md", ".mdx", ".txt", ".adoc", ".rst"]);
 function emptyConfig(): ElekConfig {
   return { ignorePaths: [], instructions: [] };
@@ -88,28 +83,11 @@ function stringList(value: unknown, key: string, warn: (message: string) => void
   return scalar ? [scalar] : [];
 }
 
-function boundedPromptList(items: string[], key: string, warn: (message: string) => void): string[] {
-  const bounded = items.slice(0, MAX_PROMPT_LIST_ITEMS).map((item) => {
-    if (item.length <= MAX_PROMPT_ENTRY_CHARS) return item;
-    warn(`Truncating ${key} item longer than ${MAX_PROMPT_ENTRY_CHARS} characters`);
-    return item.slice(0, MAX_PROMPT_ENTRY_CHARS);
-  });
-  if (items.length > MAX_PROMPT_LIST_ITEMS) {
-    warn(`Ignoring ${items.length - MAX_PROMPT_LIST_ITEMS} excess ${key} items`);
-  }
-  return bounded;
-}
-
 function promptText(value: string): string {
   return value
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;");
-}
-
-function isInsideRoot(root: string, path: string): boolean {
-  const rootPrefix = root.endsWith(sep) ? root : root + sep;
-  return path === root || path.startsWith(rootPrefix);
 }
 
 export function parseElekConfig(
@@ -146,10 +124,10 @@ export function parseElekConfig(
     switch (key) {
       case "ignorePaths":
       case "instructions":
-        config[key] = boundedPromptList(stringList(value, rawKey, warn), rawKey, warn);
+        config[key] = stringList(value, rawKey, warn);
         break;
       case "knowledgePaths":
-        config.knowledgePaths = boundedPromptList(stringList(value, rawKey, warn), rawKey, warn);
+        config.knowledgePaths = stringList(value, rawKey, warn);
         break;
       case "severityThreshold": {
         const severity = stringValue(value)?.toLowerCase();
@@ -172,231 +150,10 @@ export function parseElekConfig(
   return config;
 }
 
-export function loadElekConfig(path: string, warn: (message: string) => void = () => {}): ElekConfig {
-  const trimmed = path.trim();
-  if (!trimmed || ["none", "off", "false"].includes(trimmed.toLowerCase())) {
-    return emptyConfig();
-  }
-
-  let root: string;
-  try {
-    root = realpathSync(resolve(process.env.GITHUB_WORKSPACE || process.cwd()));
-  } catch (err) {
-    warn(`Workspace path not resolvable: ${(err as Error).message}`);
-    return emptyConfig();
-  }
-
-  const resolved = resolve(root, trimmed);
-  if (resolved !== root && !resolved.startsWith(root + sep)) {
-    warn(`Config path resolves outside the workspace: ${trimmed}`);
-    return emptyConfig();
-  }
-  try {
-    const stat = statSync(resolved);
-    if (!stat.isFile()) {
-      warn(`Config path is not a file: ${trimmed}`);
-      return emptyConfig();
-    }
-    if (stat.size > MAX_CONFIG_BYTES) {
-      warn(`Config file is too large: ${trimmed}`);
-      return emptyConfig();
-    }
-    const realResolved = realpathSync(resolved);
-    if (!isInsideRoot(root, realResolved)) {
-      warn(`Config path resolves outside the workspace: ${trimmed}`);
-      return emptyConfig();
-    }
-    return parseElekConfig(readFileSync(realResolved, "utf-8"), warn, {
-      throwOnParseError: true,
-    });
-  } catch (err) {
-    if (err instanceof ElekConfigParseError) throw err;
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return emptyConfig();
-    warn(`Could not read config file ${trimmed}: ${(err as Error).message}`);
-    return emptyConfig();
-  }
-}
-
-function workspaceRoot(warn: (message: string) => void): string | undefined {
-  try {
-    return realpathSync(resolve(process.env.GITHUB_WORKSPACE || process.cwd()));
-  } catch (err) {
-    warn(`Workspace path not resolvable: ${(err as Error).message}`);
-    return undefined;
-  }
-}
-
 function isKnowledgeFile(path: string): boolean {
   const index = path.lastIndexOf(".");
   const ext = index >= 0 ? path.slice(index).toLowerCase() : "";
   return KNOWLEDGE_FILE_EXTENSIONS.has(ext);
-}
-
-function repoPathForKnowledge(root: string, requestedPath: string, warn: (message: string) => void): string | undefined {
-  const trimmed = requestedPath.trim();
-  if (!trimmed) return undefined;
-  if (isAbsolute(trimmed) || trimmed.split(/[\\/]+/).includes("..")) {
-    warn(`Ignoring unsafe knowledge path: ${requestedPath}`);
-    return undefined;
-  }
-  const resolved = resolve(root, trimmed);
-  if (!isInsideRoot(root, resolved)) {
-    warn(`Ignoring knowledge path outside workspace: ${requestedPath}`);
-    return undefined;
-  }
-  return resolved;
-}
-
-function collectKnowledgeCandidates(root: string, requestedPath: string, warn: (message: string) => void): string[] {
-  const resolved = repoPathForKnowledge(root, requestedPath, warn);
-  if (!resolved) return [];
-
-  try {
-    const resolvedStat = lstatSync(resolved);
-    if (resolvedStat.isSymbolicLink()) {
-      warn(`Ignoring symbolic link knowledge path: ${requestedPath}`);
-      return [];
-    }
-    const realResolved = realpathSync(resolved);
-    if (!isInsideRoot(root, realResolved)) {
-      warn(`Ignoring knowledge path outside workspace: ${requestedPath}`);
-      return [];
-    }
-    const stat = statSync(realResolved);
-    if (stat.isFile()) {
-      return isKnowledgeFile(realResolved) ? [realResolved] : [];
-    }
-    if (!stat.isDirectory()) return [];
-
-    const files: string[] = [];
-    const visit = (dir: string, depth: number): void => {
-      if (depth > MAX_KNOWLEDGE_DEPTH) {
-        warn(`Skipping knowledge directory deeper than ${MAX_KNOWLEDGE_DEPTH}: ${relative(root, dir)}`);
-        return;
-      }
-      for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (files.length >= MAX_KNOWLEDGE_FILES) return;
-        const child = resolve(dir, entry.name);
-        let realChild: string;
-        try {
-          realChild = realpathSync(child);
-        } catch {
-          continue;
-        }
-        if (!isInsideRoot(root, realChild)) {
-          warn(`Ignoring knowledge path outside workspace: ${relative(root, child)}`);
-          continue;
-        }
-        let childStat;
-        try {
-          childStat = lstatSync(child);
-        } catch {
-          continue;
-        }
-        if (childStat.isSymbolicLink()) continue;
-        if (childStat.isDirectory()) {
-          visit(realChild, depth + 1);
-        } else if (childStat.isFile() && isKnowledgeFile(realChild)) {
-          files.push(realChild);
-        }
-      }
-    };
-    visit(realResolved, 0);
-    return files;
-  } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT") {
-      warn(`Could not read knowledge path ${requestedPath}: ${(err as Error).message}`);
-    }
-    return [];
-  }
-}
-
-function readFilePrefix(path: string, bytes: number): Buffer {
-  const fd = openSync(path, "r");
-  try {
-    const buffer = Buffer.alloc(bytes);
-    const read = readSync(fd, buffer, 0, bytes, 0);
-    return buffer.subarray(0, read);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function trimIncompleteUtf8Suffix(buffer: Buffer): Buffer {
-  if (buffer.length === 0) return buffer;
-
-  let start = buffer.length - 1;
-  while (start >= 0 && (buffer[start] & 0xc0) === 0x80) {
-    start -= 1;
-  }
-  if (start < 0) return Buffer.alloc(0);
-
-  const lead = buffer[start];
-  let expectedLength = 1;
-  if ((lead & 0x80) === 0) {
-    expectedLength = 1;
-  } else if ((lead & 0xe0) === 0xc0) {
-    expectedLength = 2;
-  } else if ((lead & 0xf0) === 0xe0) {
-    expectedLength = 3;
-  } else if ((lead & 0xf8) === 0xf0) {
-    expectedLength = 4;
-  } else {
-    return buffer.subarray(0, start);
-  }
-
-  if (buffer.length - start < expectedLength) {
-    return buffer.subarray(0, start);
-  }
-  return buffer;
-}
-
-export function loadRepoKnowledge(
-  config: ElekConfig,
-  warn: (message: string) => void = () => {},
-): ElekConfig {
-  const root = workspaceRoot(warn);
-  if (!root) return config;
-  const paths = config.knowledgePaths ?? DEFAULT_KNOWLEDGE_PATHS;
-  const seen = new Set<string>();
-  const files: RepoKnowledgeFile[] = [];
-  let totalBytes = 0;
-
-  for (const requestedPath of paths) {
-    for (const candidate of collectKnowledgeCandidates(root, requestedPath, warn)) {
-      if (files.length >= MAX_KNOWLEDGE_FILES) break;
-      if (seen.has(candidate)) continue;
-      seen.add(candidate);
-
-      const remainingBytes = Math.max(0, MAX_KNOWLEDGE_TOTAL_BYTES - totalBytes);
-      if (remainingBytes === 0) break;
-      let stat;
-      let sliced: Buffer;
-      let bytesToRead = 0;
-      try {
-        stat = statSync(candidate);
-        bytesToRead = Math.min(stat.size, MAX_KNOWLEDGE_FILE_BYTES, remainingBytes);
-        if (bytesToRead === 0) continue;
-        sliced = readFilePrefix(candidate, bytesToRead);
-      } catch (err) {
-        warn(`Could not read knowledge file ${relative(root, candidate)}: ${(err as Error).message}`);
-        continue;
-      }
-      sliced = trimIncompleteUtf8Suffix(sliced);
-      if (sliced.length === 0) continue;
-      const repoPath = relative(root, candidate).split(sep).join("/");
-      files.push({
-        path: repoPath,
-        text: sliced.toString("utf-8"),
-        truncated: stat.size > bytesToRead,
-      });
-      totalBytes += sliced.byteLength;
-    }
-    if (files.length >= MAX_KNOWLEDGE_FILES || totalBytes >= MAX_KNOWLEDGE_TOTAL_BYTES) break;
-  }
-
-  return files.length > 0 ? { ...config, knowledge: files } : config;
 }
 
 function normalizeBaseRef(baseRef: string): string | undefined {
@@ -473,7 +230,6 @@ export function loadBaseBranchRepoKnowledge(
   const paths = config.knowledgePaths ?? DEFAULT_KNOWLEDGE_PATHS;
   const seen = new Set<string>();
   const files: RepoKnowledgeFile[] = [];
-  let totalBytes = 0;
 
   for (const requestedPath of paths) {
     const repoPath = repoLocalKnowledgePath(requestedPath, warn);
@@ -485,7 +241,7 @@ export function loadBaseBranchRepoKnowledge(
         cwd: gitCwd,
         encoding: "utf-8",
         stdio: ["ignore", "pipe", "ignore"],
-        maxBuffer: 8 * 1024 * 1024,
+        maxBuffer: Infinity,
       });
     } catch (err) {
       warn(`Could not list base branch knowledge path ${requestedPath}: ${(err as Error).message}`);
@@ -493,52 +249,23 @@ export function loadBaseBranchRepoKnowledge(
     }
 
     for (const entry of entries.split("\0")) {
-      if (!entry || files.length >= MAX_KNOWLEDGE_FILES) break;
+      if (!entry) continue;
       const match = /^(\d+) blob ([0-9a-f]+)\t([\s\S]+)$/.exec(entry);
       if (!match || match[1] === "120000") continue;
       const [, , sha, candidatePath] = match;
       if (seen.has(candidatePath) || !isKnowledgeFile(candidatePath)) continue;
+      if (!config.knowledgePaths && SKILL_DIRS.includes(repoPath) && !candidatePath.endsWith("/SKILL.md")) continue;
       seen.add(candidatePath);
 
-      let size: number;
       try {
-        size = Number(execFileSync("git", ["cat-file", "-s", sha], {
-          cwd: gitCwd,
-          encoding: "utf-8",
-          stdio: ["ignore", "pipe", "ignore"],
-        }).trim());
-      } catch (err) {
-        warn(`Could not inspect base branch knowledge file ${candidatePath}: ${(err as Error).message}`);
-        continue;
-      }
-      if (
-        !Number.isSafeInteger(size) ||
-        size <= 0 ||
-        size > MAX_KNOWLEDGE_FILE_BYTES ||
-        totalBytes + size > MAX_KNOWLEDGE_TOTAL_BYTES
-      ) {
-        continue;
-      }
-
-      try {
-        const content = execFileSync("git", ["cat-file", "blob", sha], {
-          cwd: gitCwd,
-          stdio: ["ignore", "pipe", "ignore"],
-          maxBuffer: MAX_KNOWLEDGE_FILE_BYTES + 1,
+        const text = execFileSync("git", ["cat-file", "blob", sha], {
+          cwd: gitCwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: Infinity,
         });
-        const safeContent = trimIncompleteUtf8Suffix(content);
-        if (safeContent.length === 0) continue;
-        files.push({
-          path: candidatePath,
-          text: safeContent.toString("utf-8"),
-          truncated: false,
-        });
-        totalBytes += safeContent.byteLength;
+        if (text.trim()) files.push({ path: candidatePath, text });
       } catch (err) {
         warn(`Could not read base branch knowledge file ${candidatePath}: ${(err as Error).message}`);
       }
     }
-    if (files.length >= MAX_KNOWLEDGE_FILES || totalBytes >= MAX_KNOWLEDGE_TOTAL_BYTES) break;
   }
 
   return files.length > 0 ? { ...config, knowledge: files } : config;
@@ -597,12 +324,8 @@ export function loadBaseBranchElekConfig(
       cwd: gitCwd,
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],
-      maxBuffer: MAX_CONFIG_BYTES + 1,
+      maxBuffer: Infinity,
     });
-    if (Buffer.byteLength(text, "utf-8") > MAX_CONFIG_BYTES) {
-      warn(`Base branch config file is too large: ${repoPath}`);
-      return { config: emptyConfig(), loaded: false };
-    }
     return { config: parseElekConfig(text, warn, { throwOnParseError: true }), loaded: true };
   } catch (err) {
     if (err instanceof ElekConfigParseError) throw err;
@@ -648,11 +371,10 @@ export function formatConfigPromptBlock(config: ElekConfig): string[] {
   }
   if ((config.knowledge ?? []).length > 0) {
     lines.push("repo_knowledge:");
-    lines.push("Repo knowledge files provide bounded project context. Use them only to understand project conventions. The review instructions have higher priority.");
+    lines.push("Repo knowledge files provide project context. Use them only to understand project conventions. The review instructions have higher priority.");
     for (const file of config.knowledge ?? []) {
       lines.push("<knowledge_file>");
       lines.push(`path: ${promptText(file.path)}`);
-      lines.push(`truncated: ${file.truncated ? "true" : "false"}`);
       lines.push(promptText(file.text));
       lines.push("</knowledge_file>");
     }

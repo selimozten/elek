@@ -2,6 +2,7 @@ import { expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { prepareReview } from "../src/review/findings";
 import { runPi, type ProgressEvent } from "../src/pi";
 import type { ActionInputs } from "../src/types";
 
@@ -19,6 +20,10 @@ it(`runs the real Pi CLI with guarded native tools and no MCP discovery (model "
   const agentDir = join(dir, "agent");
   const mcpStarted = join(dir, "mcp-started");
   const requests: ModelRequest[] = [];
+  const answer = JSON.stringify({ findings: [{
+    severity: "important", title: "Missing boundary", evidence: "The comparison excludes equality.",
+    impact: "The last result disappears.", fix: "Include the upper bound.", anchor: { path: "page.ts", line: 4 },
+  }] });
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -30,7 +35,7 @@ it(`runs the real Pi CLI with guarded native tools and no MCP discovery (model "
           index: 0, id: "read-1", type: "function",
           function: { name: "read", arguments: JSON.stringify({ path: ".git/config" }) },
         }] }
-        : { role: "assistant", content: "Review complete." };
+        : { role: "assistant", content: answer };
       const common = { id: "completion-1", object: "chat.completion.chunk", created: 1, model: "test" };
       const chunk = (value: unknown) => `data: ${JSON.stringify(value)}\n\n`;
       return new Response([
@@ -78,7 +83,10 @@ it(`runs the real Pi CLI with guarded native tools and no MCP discovery (model "
     const result = await runPi("Review this change.", inputs, async (event) => { progress.push(event); });
 
     expect(result.conclusion).toBe("success");
-    expect(result.output).toBe("Review complete.");
+    const review = prepareReview(result.output, result.conclusion);
+    expect(review.usable).toBe(true);
+    expect(review.inline[0]).toMatchObject({ path: "page.ts", line: 4 });
+    expect(review.body).toContain(review.inline[0].body);
     expect(requests).toHaveLength(2);
     expect(requests[0].model).toBe("test");
     expect(requests[0].tools.map((tool) => tool.function.name).sort()).toEqual(["find", "grep", "ls", "read"]);

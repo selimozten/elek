@@ -39,10 +39,11 @@ function parseRunTimeoutInput(value: string): number | undefined {
 }
 
 export function parseInputs(): ActionInputs {
+  const provider = core.getInput("provider") || "together";
   return {
-    provider: core.getInput("provider") || "anthropic",
-    model: core.getInput("model") || "",
-    thinking: core.getInput("thinking") || "medium",
+    provider,
+    model: core.getInput("model") || (provider === "together" ? "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast" : ""),
+    thinking: core.getInput("thinking") || "high",
     prompt: core.getInput("prompt") || "",
     runTimeoutSeconds: parseRunTimeoutInput(core.getInput("run_timeout_seconds")),
     configPath: core.getInput("config_path") || ".elek.yml",

@@ -30,9 +30,8 @@ flowchart LR
 4. Check the provider key before any GitHub write. A fork PR without secrets
    ends as `skipped`. A same-repository run without a key fails and names the
    input to set.
-5. Load `.elek.yml` and the knowledge files from `origin/<base branch>`. If
-   that config cannot be loaded, use the checked-out `.elek.yml` and knowledge
-   files.
+5. Read policy and guidance from `origin/<base branch>`. Missing policy uses
+   the default guidance paths. Never load policy from the PR checkout.
 6. Build the diff from the checkout, or fetch it from the GitHub API.
 7. Create or reuse the tracking comment, then run Pi and stream progress into
    it.
@@ -76,33 +75,26 @@ takes too long.
 
 `src/github/data.ts` builds the prompt. It wraps untrusted evidence in tags:
 the PR title and body, the diff, PR comments, prior review comments, and the
-base-branch config and knowledge. The trusted instructions follow:
+base-branch config and knowledge. Elek sends the full available diff and
+paginates the discussion. Pi and the provider manage model context. An
+`ignore_paths` rule affects reporting only. Skills enter the prompt as
+base-branch text. Pi cannot discover or run checkout skills automatically.
 
-- the review request, which is the `prompt` input or the default request;
-- the review steps;
-- the risk and design lenses and the validation pass, from
-  `src/review/contract.ts`;
-- the finding acceptance gates;
-- the rule to leave review feedback only;
-- the response format.
-
-`src/review/diff-context.ts` fits the diff to the model's context budget. It
-includes the full diff when it fits. Otherwise it keeps the file overview and
-per-file slices.
+The review request and steps follow the evidence. `src/review/contract.ts`
+defines the JSON response. Each finding has a severity, title, evidence,
+impact, fix and optional location.
 
 ## Public output
 
-`src/review/public-output.ts` prepares the model answer for GitHub:
+`src/review/findings.ts` validates each finding independently. The host
+redacts token-shaped strings and rejects narration, forged footers and
+approval claims. A failed run or unusable response produces a generic failure.
+Only `{"findings":[]}` indicates that the review found no issues.
 
-- removes research narration and delivery chatter;
-- removes model-written run and token footers;
-- redacts token-shaped secrets;
-- rejects an empty answer and any merge-approval claim.
-
-`src/review/findings.ts` parses the findings, and
-`src/entrypoints/post-buffered.ts` posts the ones anchored to changed lines as
-one grouped `COMMENT` review. A hidden marker on each inline comment lets the
-next run skip findings that are already on the PR.
+The host renders each finding once. It posts the full review, splitting long
+reviews across GitHub comments. It also groups valid diff locations in a
+`COMMENT` review. A missing location leaves the finding in the main review.
+Hidden markers identify previously posted inline comments.
 
 `src/github/comments.ts` owns the tracking comment. It reuses the newest
 comment for the same provider and model, written by a trusted login, and marks
@@ -131,10 +123,11 @@ permissions:
 | `src/credentials.ts` | Provider key check and fork skip |
 | `src/config.ts` | `.elek.yml` parsing and base-branch loading |
 | `src/github/data.ts` | Diff collection and the prompt |
-| `src/review/contract.ts` | Review lenses and finding acceptance gates |
+| `src/review/contract.ts` | Structured response format |
 | `src/pi.ts` | Pi process, JSON events, token usage, typed failures |
 | `src/pi-workspace-guard.ts` | Path guard for Pi's read-only tools |
 | `src/review-workspace.ts` | Tracked-files copy that Pi reviews |
-| `src/review/public-output.ts` | Sanitizing and validating the review |
+| `src/review/public-output.ts` | Public output checks and delivery status |
+| `src/review/findings.ts` | Finding validation, rendering and pagination |
 | `src/entrypoints/post-buffered.ts` | Inline comments on changed lines |
 | `src/github/comments.ts` | Tracking comment and PR review |

@@ -18,6 +18,9 @@ const ENV_KEYS = [
   "GITHUB_ACTOR",
   "GITHUB_REPOSITORY",
   "GITHUB_REPOSITORY_OWNER",
+  "INPUT_PROVIDER",
+  "INPUT_MODEL",
+  "INPUT_THINKING",
   "INPUT_CONFIG_PATH",
   "INPUT_STICKY_COMMENT",
   "INPUT_RUN_TIMEOUT_SECONDS",
@@ -163,6 +166,16 @@ describe("parseEntityContext", () => {
 });
 
 describe("parseInputs", () => {
+  it("keeps the Together default separate from other providers and explicit pins", () => {
+    process.env.INPUT_PROVIDER = "anthropic";
+    process.env.INPUT_THINKING = "medium";
+    delete process.env.INPUT_MODEL;
+    expect(parseInputs()).toMatchObject({ provider: "anthropic", model: "", thinking: "medium" });
+    process.env.INPUT_PROVIDER = "together";
+    process.env.INPUT_MODEL = "custom";
+    expect(parseInputs().model).toBe("custom");
+  });
+
   it("defaults to the repository config file path", () => {
     delete process.env.INPUT_CONFIG_PATH;
     expect(parseInputs().configPath).toBe(".elek.yml");
