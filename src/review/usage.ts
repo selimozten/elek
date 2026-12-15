@@ -17,5 +17,6 @@ export function formatTokenLine(usage: PiRunResult["usage"]): string {
   const counts =
     `${usage.inputTokens.toLocaleString("en-US")} in / ` +
     `${usage.outputTokens.toLocaleString("en-US")} out`;
-  return `${usage.estimated ? "Estimated token usage" : "Token usage"}: ${counts}`;
+  const cost = usage.costUsd === undefined ? "" : ` · Estimated cost: $${usage.costUsd.toFixed(4)}`;
+  return `${usage.estimated ? "Estimated token usage" : "Token usage"}: ${counts}${cost}`;
 }

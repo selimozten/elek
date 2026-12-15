@@ -33,7 +33,7 @@ import { createReviewWorkspace, removeReviewWorkspace } from "./review-workspace
 const REVIEW_SYSTEM_PROMPT = [
   "You are Elek, a noninteractive read-only CI pull-request reviewer.",
   "Find only concrete, consequential issues rooted in changed code.",
-  "Use repository inspection tools only to resolve a specific uncertainty required to validate a candidate finding; a self-contained change may require no tool calls.",
+  "Follow changed behavior through callers, dependencies and tests with the available read-only tools.",
   "Do not edit files, ask questions, narrate research, or continue exploring after every candidate is either verified or rejected.",
   "Return the requested review format immediately when the review is complete, including when there are no findings.",
 ].join(" ");
@@ -68,6 +68,7 @@ interface PiUsage {
   outputTokens?: number;
   promptTokens?: number;
   completionTokens?: number;
+  cost?: { total?: number };
   cacheRead?: number;
   cacheWrite?: number;
   reasoning?: number;
@@ -342,7 +343,7 @@ export async function runPi(
         output,
       );
       const stopReason = finalAssistant?.stopReason;
-      // "length": Pi 1.5 exits 0 in JSON mode when the output limit cut the
+      // "length": Pi can exit 0 in JSON mode when the output limit cut the
       // answer off, so a truncated review would otherwise read as complete.
       const isErrorStop = stopReason === "error" || stopReason === "aborted" || stopReason === "length";
 
@@ -513,7 +514,10 @@ function runUsage(
   if (!reported) {
     return { inputTokens: estimateTokens(prompt), outputTokens: estimateTokens(output), estimated: true };
   }
+  const costs = messages.map(message => message.usage?.cost?.total);
+  const known = costs.every((cost): cost is number => typeof cost === "number" && Number.isFinite(cost) && cost >= 0);
   return {
+    ...(known ? { costUsd: costs.reduce((sum, cost) => sum + cost, 0) } : {}),
     inputTokens: usages.reduce((sum, usage) => sum + usage.inputTokens, 0),
     outputTokens: usages.reduce((sum, usage) => sum + usage.outputTokens, 0),
     estimated: false,
@@ -561,7 +565,7 @@ export function buildPiArgs(
   args.push("--no-extensions", "-e", localWorkspaceGuardPath());
 
   // With no model input, pass neither flag: Pi then starts on its own default
-  // model for the one provider whose key buildPiEnv passes. Pi 1.5 reads an
+  // model for the one provider whose key buildPiEnv passes. Pi reads an
   // empty `provider/` pattern as a literal model id, and a `provider/*` scope
   // picks whichever model sorts first, not the provider's default.
   if (inputs.model) {

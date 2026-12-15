@@ -1,105 +1,56 @@
-import { describe, expect, it } from "bun:test";
-import { parseReviewFindings } from "../src/review/findings";
+import { expect, it } from "bun:test";
+import { prepareReview, reviewPages } from "../src/review/findings";
 
-describe("review finding parser", () => {
-  it("extracts structured finding fields from review markdown", () => {
-    const findings = parseReviewFindings(`
-## Review Summary
+const finding = {
+  title: "Wrong page size", severity: "important",
+  evidence: "The slice stops one item early.\nIts upper bound is exclusive.",
+  impact: "Each page drops one item.",
+  fix: "Slice through the last item.",
+  anchor: { path: "src/page.ts", startLine: 12, line: 14 },
+};
+const review = (...findings: unknown[]) => prepareReview(JSON.stringify({ findings }), "success");
 
-### Missing tenant check
-- Severity: critical
-- Confidence: high
-- Path: \`src/auth.ts\`
-- Line: 42
-- Evidence: request tenant is not compared with session tenant
-- Impact: users can read another tenant's records
-- Fix: reject mismatched tenant ids before querying
+it("renders one validated finding in both places without parsing Markdown", () => {
+  const result = review(finding);
+  expect(result.usable).toBe(true);
+  expect(result.inline).toHaveLength(1);
+  expect(result.inline[0]).toMatchObject(finding.anchor);
+  for (const field of [finding.title, finding.evidence, finding.impact, finding.fix]) {
+    expect(result.inline[0].body).toContain(field);
+    expect(result.body).toContain(field);
+  }
+  expect(result.body).toContain("src/page.ts:12-14");
+});
 
-### Low-value note
-This paragraph has no review contract fields.
+it("keeps complete findings when a sibling or position is invalid", () => {
+  const result = review(null, { ...finding, anchor: { path: "src/page.ts", line: 0 } }, finding);
+  expect(result.inline).toHaveLength(1);
+  expect(result.body.split(finding.title)).toHaveLength(3);
+  expect(review({ ...finding, anchor: null }).body).toContain(finding.fix);
+  expect(review({ ...finding, anchor: { ...finding.anchor, startLine: 22 } }).inline).toEqual([]);
+});
 
-### Weak cache cleanup
-- Severity: minor
-- Confidence: medium
-- Path: body-only
-- Line: body-only
-- Evidence: cache keys are not documented
-- Impact: future changes are harder to validate
-- Fix: add a focused cache invariant test
-`);
+it("accepts fenced JSON and explicit empty reviews, fails closed on invalid output", () => {
+  expect(prepareReview('```json\n{"findings":[]}\n```', "success").usable).toBe(true);
+  expect(review().body).toContain("No high-confidence");
+  for (const output of ["", "## Findings", "{}", '{"findings":[{}]}', '{"findings":null}']) {
+    expect(prepareReview(output, "success").usable).toBe(false);
+  }
+  expect(prepareReview('{"findings":[]}', "failure").usable).toBe(false);
+});
 
-    expect(findings).toHaveLength(2);
-    expect(findings[0]).toMatchObject({
-      title: "Missing tenant check",
-      severity: "critical",
-      confidence: "high",
-      path: "src/auth.ts",
-      line: "42",
-      evidence: "request tenant is not compared with session tenant",
-      impact: "users can read another tenant's records",
-      fix: "reject mismatched tenant ids before querying",
-    });
-    expect(findings[1]).toMatchObject({
-      title: "Weak cache cleanup",
-      severity: "minor",
-      confidence: "medium",
-      path: "body-only",
-    });
-  });
+it("rejects approval claims and redacts both copies before posting", () => {
+  expect(review({ ...finding, title: "Safe to merge" }).usable).toBe(false);
+  const secret = "ghp_" + "x".repeat(30);
+  const result = review({ ...finding, evidence: secret });
+  expect(result.body).toContain("[REDACTED]");
+  expect(JSON.stringify(result)).not.toContain(secret);
+});
 
-  it("keeps unknown enum values explicit instead of throwing", () => {
-    const findings = parseReviewFindings(`
-### Odd format
-- Severity: informational
-- Confidence: low
-- Evidence: text
-`);
-
-    expect(findings).toEqual([expect.objectContaining({
-      title: "Odd format",
-      severity: "unknown",
-      confidence: "unknown",
-      evidence: "text",
-    })]);
-  });
-
-  it("stops a finding body at the next top-level review section", () => {
-    const findings = parseReviewFindings(`
-### Missing tenant check
-- Severity: critical
-- Confidence: high
-- Path: src/auth.ts
-- Line: 42
-- Evidence: session tenant is ignored
-- Impact: tenant isolation can fail
-- Fix: compare tenant ids
-
-## Recommendations
-
-Mentioning unrelated trailing words here should not enter the finding body.
-`);
-
-    expect(findings).toHaveLength(1);
-    expect(findings[0].body).not.toContain("Recommendations");
-    expect(findings[0].body).not.toContain("trailing words");
-  });
-
-  it("parses the concise verdict format used by the Claude reviewer", () => {
-    const findings = parseReviewFindings([
-      "Verdict: approve-with-amendments — one issue needs attention",
-      "",
-      "### 🟡 Important",
-      "- `src/auth.ts:42` — the lookup omits tenant_id. Users can read another tenant's data.",
-    ].join("\n"));
-
-    expect(findings).toEqual([
-      expect.objectContaining({
-        severity: "important",
-        confidence: "high",
-        path: "src/auth.ts",
-        line: "42",
-        evidence: "the lookup omits tenant_id. Users can read another tenant's data.",
-      }),
-    ]);
-  });
+it("preserves long reviews across GitHub comments, including non-BMP characters", () => {
+  const text = "x".repeat(59_999) + "🧭" + "y".repeat(50_000) + "\n\n### Important\n\n" + "z".repeat(30_000);
+  const pages = reviewPages(text);
+  expect(pages.join("") === text).toBe(true);
+  expect(pages.every(page => page.length <= 60_000 && !/[\uD800-\uDBFF]$/.test(page))).toBe(true);
+  expect(pages[2]).toStartWith("### Important");
 });

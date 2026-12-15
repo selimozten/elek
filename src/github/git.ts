@@ -53,7 +53,7 @@ function diffRange(range: string): string | undefined {
     return execFileSync("git", ["diff", range], {
       encoding: "utf-8",
       stdio: "pipe",
-      maxBuffer: 50 * 1024 * 1024,
+      maxBuffer: Infinity,
     });
   } catch {
     return undefined;

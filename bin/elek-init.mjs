@@ -18,8 +18,8 @@ const PROVIDERS = {
   },
   together: {
     secret: "TOGETHER_API_KEY",
-    model: "moonshotai/Kimi-K2.7-Code",
-    thinking: "max",
+    model: "deepseek-ai/DeepSeek-V4.1-Flash-1017-fast",
+    thinking: "high",
     keyInput: "together_api_key",
   },
   "opencode-go": {
@@ -49,7 +49,7 @@ const PROVIDERS = {
 };
 
 const DEFAULTS = {
-  provider: "deepseek",
+  provider: "together",
   actionRef: "selimozten/elek@v1",
   workflowPath: ".github/workflows/elek.yml",
   configPath: ".elek.yml",
@@ -66,6 +66,10 @@ export function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "init") continue;
+    if (arg === "--dry-run=json") {
+      options.preview = true;
+      continue;
+    }
     if (arg === "--help" || arg === "-h") return { ...options, help: true };
     const [flag, inlineValue] = arg.startsWith("--") ? arg.split("=", 2) : [arg, undefined];
     if (["--force", "--no-config", "--config"].includes(flag)) {
@@ -140,6 +144,7 @@ export function finalizeOptions(options) {
   return {
     ...options,
     model: options.model ?? providerDefaults.model,
+    inheritModel: options.provider === "together" && options.model === undefined,
     secret,
     thinking,
     keyInput: providerDefaults.keyInput,
@@ -183,6 +188,7 @@ export function assertSafeOutputPath(value, flag) {
 }
 
 export function renderWorkflow(options) {
+  const modelLine = options.inheritModel ? "" : `          model: ${options.model}\n`;
   const configLine = options.writeConfig ? `          config_path: ${options.configPath}\n` : "";
   return `name: elek
 
@@ -214,23 +220,13 @@ jobs:
         with:
           ${options.keyInput}: \${{ secrets.${options.secret} }}
           provider: ${options.provider}
-          model: ${options.model}
-          thinking: ${options.thinking}
+${modelLine}          thinking: ${options.thinking}
 ${configLine}`;
 }
 
 export function renderConfig() {
   const lines = [
     "severity_threshold: important",
-    "",
-    "knowledge_paths:",
-    "  - AGENTS.md",
-    "  - CONTRIBUTING.md",
-    "  - docs/ARCHITECTURE.md",
-    "",
-    "ignore_paths:",
-    "  - docs/**",
-    "  - \"*.md\"",
     "",
     "instructions:",
     "  - Treat auth, permissions, data deletion, migrations, and billing changes as high-risk.",
@@ -284,6 +280,7 @@ Options:
   --thinking <level>      off, minimal, low, medium, high, xhigh, or max
   --config                write .elek.yml, enabled by default
   --no-config             write only .github/workflows/elek.yml
+  --dry-run=json          print the planned files and secret name without writing
   --force                 overwrite existing files
   --action-ref <ref>      action ref to use, default selimozten/elek@v1
   --workflow <path>       workflow path, default .github/workflows/elek.yml
@@ -296,6 +293,10 @@ export function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   const options = parseArgs(argv);
   if (options.help) {
     process.stdout.write(helpText());
+    return 0;
+  }
+  if (options.preview) {
+    process.stdout.write(JSON.stringify({ secret: options.secret, files: planFiles(options) }) + "\n");
     return 0;
   }
   const written = writePlannedFiles(options, cwd);

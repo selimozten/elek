@@ -2,13 +2,12 @@
  * Host-side inline finding delivery after the Pi run. The model cannot
  * observe or iterate on GitHub API failures.
  */
-import { buildReviewCommentParams } from "../review/host-output";
+import { buildReviewCommentParams, type ReviewCommentEntry } from "../review/host-output";
 import {
-  appendFindingMarker,
   extractFindingIds,
   stableInlineFindingId,
 } from "../review/finding-markers";
-import { withGitHubRetry } from "../github/retry";
+import { listPages, withGitHubRetry } from "../github/retry";
 import {
   commentableLinesForPatch,
   type CommentableLines,
@@ -32,8 +31,7 @@ export type PostBufferedOctokit = {
 };
 
 export interface PostBufferedDeps {
-  /** Returns the full buffer file contents (or "" if missing). */
-  readBuffer: () => string;
+  entries: readonly ReviewCommentEntry[];
   octokit: PostBufferedOctokit;
   env: { repoOwner: string; repoName: string; prNumber: string };
   log?: (msg: string) => void;
@@ -46,19 +44,7 @@ export interface PostSummary {
   duplicate?: number;
 }
 
-interface BufferedEntry {
-  ts?: string;
-  path: string;
-  body: string;
-  line?: number;
-  startLine?: number;
-  side?: "LEFT" | "RIGHT";
-  commit_id?: string;
-  /** confirmed===false means user explicitly opted out → never post. */
-  confirmed?: boolean;
-}
-
-function isEntryCommentable(entry: BufferedEntry, map: Map<string, CommentableLines>): string | null {
+function isEntryCommentable(entry: ReviewCommentEntry, map: Map<string, CommentableLines>): string | null {
   const lines = map.get(entry.path);
   if (!lines) return "file is not in the PR diff";
   if (lines.RIGHT.size === 0 && lines.LEFT.size === 0) {
@@ -99,28 +85,10 @@ async function buildCommentableMap(
   const listFiles = octokit.pulls.listFiles;
   if (!listFiles) return null;
 
-  const map = new Map<string, CommentableLines>();
-  let page = 1;
-  while (page <= 10) {
-    const result = await withGitHubRetry(
-      () =>
-        listFiles({
-          owner: env.repoOwner,
-          repo: env.repoName,
-          pull_number: parseInt(env.prNumber, 10),
-          per_page: 100,
-          page,
-        }),
-      { label: "listFiles" },
-    );
-    const files = result.data as Array<{ filename: string; patch?: string }>;
-    for (const file of files) {
-      map.set(file.filename, commentableLinesForPatch(file.patch));
-    }
-    if (files.length < 100) break;
-    page++;
-  }
-  return map;
+  const files = await listPages<{ filename: string; patch?: string }>("listFiles", pagination => listFiles({
+    owner: env.repoOwner, repo: env.repoName, pull_number: Number(env.prNumber), ...pagination,
+  }));
+  return new Map(files.map(file => [file.filename, commentableLinesForPatch(file.patch)]));
 }
 
 async function fetchPriorElekFindingIds(
@@ -133,25 +101,11 @@ async function fetchPriorElekFindingIds(
 
   const ids = new Set<string>();
   try {
-    let page = 1;
-    while (page <= 10) {
-      const result = await withGitHubRetry(
-        () =>
-          listReviewComments({
-            owner: env.repoOwner,
-            repo: env.repoName,
-            pull_number: parseInt(env.prNumber, 10),
-            per_page: 100,
-            page,
-          }),
-        { label: "listReviewComments", log },
-      );
-      const comments = result.data as Array<{ body?: string }>;
-      for (const comment of comments) {
-        for (const id of extractFindingIds(comment.body)) ids.add(id);
-      }
-      if (comments.length < 100) break;
-      page++;
+    const comments = await listPages<{ body?: string }>("listReviewComments", pagination =>
+      listReviewComments({ owner: env.repoOwner, repo: env.repoName, pull_number: Number(env.prNumber), ...pagination }),
+    );
+    for (const comment of comments) {
+      for (const id of extractFindingIds(comment.body)) ids.add(id);
     }
   } catch (err) {
     log(`prior elek finding lookup unavailable — ${err instanceof Error ? err.message : String(err)}`);
@@ -160,13 +114,8 @@ async function fetchPriorElekFindingIds(
 }
 
 export async function postBuffered(deps: PostBufferedDeps): Promise<PostSummary> {
-  const raw = deps.readBuffer();
-  if (!raw.trim()) return { posted: 0, skipped: 0, failed: 0 };
-
-  const entries: BufferedEntry[] = raw
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as BufferedEntry);
+  const { entries } = deps;
+  if (!entries.length) return { posted: 0, skipped: 0, failed: 0 };
 
   const summary: PostSummary = { posted: 0, skipped: 0, failed: 0 };
   const log = deps.log ?? (() => {});
@@ -209,11 +158,6 @@ export async function postBuffered(deps: PostBufferedDeps): Promise<PostSummary>
   const prepared: Array<Record<string, unknown>> = [];
 
   for (const entry of entries) {
-    if (entry.confirmed === false) {
-      summary.skipped++;
-      log(`skipped (confirmed=false) ${entry.path}:${entry.line}`);
-      continue;
-    }
     if (commentableMap) {
       const invalidReason = isEntryCommentable(entry, commentableMap);
       if (invalidReason) {
@@ -232,7 +176,7 @@ export async function postBuffered(deps: PostBufferedDeps): Promise<PostSummary>
     newFindingIds.add(findingId);
 
     const params = buildReviewCommentParams(
-      { ...entry, body: appendFindingMarker(entry.body, findingId) },
+      entry,
       deps.env,
       entry.commit_id ?? (await ensureHeadSha()),
     );

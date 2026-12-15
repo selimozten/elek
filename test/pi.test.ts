@@ -122,7 +122,7 @@ describe("buildPiArgs", () => {
     expect(promptIndex).toBeGreaterThan(-1);
     expect(args[promptIndex + 1]).toContain("noninteractive read-only CI");
     expect(args[promptIndex + 1]).toContain(
-      "Use repository inspection tools only to resolve a specific uncertainty",
+      "Follow changed behavior through callers, dependencies and tests",
     );
   });
 });
@@ -261,7 +261,7 @@ describe("runPi", () => {
 
       expect(result.conclusion).toBe("success");
       expect(result.output).toBe("done");
-      expect(result.usage).toEqual({ inputTokens: 1234, outputTokens: 56, estimated: false });
+      expect(result.usage).toEqual({ inputTokens: 1234, outputTokens: 56, estimated: false, costUsd: 0.00789 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -291,7 +291,7 @@ describe("runPi", () => {
       const result = await runPi("review this change", baseInputs, undefined, { promptName: "turn-metrics-test" });
 
       expect(result.conclusion).toBe("success");
-      expect(result.usage).toEqual({ inputTokens: 120, outputTokens: 17, estimated: false });
+      expect(result.usage).toEqual({ inputTokens: 120, outputTokens: 17, estimated: false, costUsd: 0.003 });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

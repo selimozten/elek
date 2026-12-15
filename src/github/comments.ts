@@ -5,7 +5,7 @@
 import type { GitHubEntityContext } from "../types.js";
 import { extractFindingIds, stripFindingMarkers } from "../review/finding-markers.js";
 import { spinnerHeader } from "./spinner.js";
-import { withGitHubRetry } from "./retry.js";
+import { listPages, withGitHubRetry } from "./retry.js";
 import { createHash } from "crypto";
 
 const GITHUB_SERVER_URL = process.env.GITHUB_SERVER_URL || "https://github.com";
@@ -130,28 +130,16 @@ async function findTrackingComments(
   const matches: TrackingComment[] = [];
   try {
     const trustedAuthors = trustedCommentAuthors();
-    let page = 1;
-    while (page <= 10) {
-      const { data: comments } = await withGitHubRetry(
-        () =>
-          octokit.rest.issues.listComments({
-            owner: context.repo.owner,
-            repo: context.repo.repo,
-            issue_number: context.entityNumber,
-            per_page: 100,
-            page,
-          }),
-        { label: "listComments" },
-      );
-      for (const c of comments) {
-        if (!isTrustedCommentAuthor(c, trustedAuthors)) continue;
-        const kind = classifyTrackingComment(c.body, modelLabel);
-        if (kind) {
-          matches.push({ id: c.id, htmlUrl: c.html_url, body: c.body || "", kind });
-        }
-      }
-      if (comments.length < 100) break;
-      page++;
+    const comments = await listPages<{ id: number; html_url?: string; body?: string; user?: { login?: string } }>(
+      "listComments", pagination => octokit.rest.issues.listComments({
+        owner: context.repo.owner, repo: context.repo.repo, issue_number: context.entityNumber,
+        ...pagination,
+      }),
+    );
+    for (const c of comments) {
+      if (!isTrustedCommentAuthor(c, trustedAuthors)) continue;
+      const kind = classifyTrackingComment(c.body, modelLabel);
+      if (kind) matches.push({ id: c.id, htmlUrl: c.html_url, body: c.body || "", kind });
     }
     return matches;
   } catch (err) {
@@ -353,48 +341,30 @@ export async function fetchReviewComments(
   octokit: GitHubApi,
   context: GitHubEntityContext,
 ): Promise<string[]> {
-  try {
-    const { data: reviews } = await withGitHubRetry(
-      () =>
-        octokit.rest.pulls.listReviews({
-          owner: context.repo.owner,
-          repo: context.repo.repo,
-          pull_number: context.entityNumber,
-        }),
-      { label: "listReviews" },
-    );
-
-    const { data: reviewComments } = await withGitHubRetry(
-      () =>
-        octokit.rest.pulls.listReviewComments({
-          owner: context.repo.owner,
-          repo: context.repo.repo,
-          pull_number: context.entityNumber,
-        }),
-      { label: "listReviewComments" },
-    );
-
-    const comments: string[] = [];
-
-    // Include review bodies
-    for (const review of reviews) {
-      if (review.body?.trim() && !ELEK_REVIEW_HEADER_RE.test(review.body)) {
-        comments.push(`[Review: ${review.state}]: ${review.body.trim()}`);
-      }
-    }
-
-    // Include inline review comments
-    for (const rc of reviewComments) {
-      const loc = rc.path ? `${rc.path}:${rc.line || "?"}` : "";
-      const ids = extractFindingIds(rc.body);
-      if (ids.length > 0) continue;
-      comments.push(`[${loc}]: ${stripFindingMarkers(rc.body || "")}`);
-    }
-
-    return comments;
-  } catch {
-    return [];
+  const params = { owner: context.repo.owner, repo: context.repo.repo, pull_number: context.entityNumber };
+  type Comment = { body?: string; user?: { login?: string }; path?: string; line?: number; state?: string; in_reply_to_id?: number };
+  const read = (endpoint: "listReviews" | "listReviewComments") =>
+    listPages<Comment>(endpoint, pagination => octokit.rest.pulls[endpoint]({ ...params, ...pagination }))
+      .catch(() => {
+        console.warn(`Could not read ${endpoint} for the review`);
+        return [];
+      });
+  const [reviews, inline] = await Promise.all([read("listReviews"), read("listReviewComments")]);
+  const comments: string[] = [];
+  for (const review of reviews) {
+    const body = review.body?.trim();
+    if (!body || ELEK_REVIEW_HEADER_RE.test(body) || review.user?.login?.endsWith("[bot]")) continue;
+    comments.push(`[Review: ${review.state}]: ${body}`);
   }
+  for (const comment of inline) {
+    const body = stripFindingMarkers(comment.body || "").trim();
+    const prior = extractFindingIds(comment.body).length > 0;
+    if (!body || (!prior && comment.user?.login?.endsWith("[bot]"))) continue;
+    const location = comment.path ? `${comment.path}:${comment.line || "?"}` : "";
+    const label = prior ? "Prior Elek finding" : comment.in_reply_to_id ? "Reply" : "";
+    comments.push(`[${[label, location].filter(Boolean).join(" ")}]: ${body}`);
+  }
+  return comments;
 }
 
 function formatReviewBody(

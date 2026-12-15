@@ -60,8 +60,8 @@ jobs:
 
 ## Focus the review request
 
-`prompt` replaces the default request. elek still applies its safety rules,
-review lenses, and response format.
+`prompt` replaces the default request. elek still applies its safety rules
+and structured response format.
 
 ```yaml
 - uses: selimozten/elek@v1

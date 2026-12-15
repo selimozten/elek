@@ -1,13 +1,5 @@
 import { sanitize } from "./host-output.js";
 import { hasInternalDeliveryMarker } from "./delivery-patterns.js";
-import { hasMergeApprovalLanguage, hasReviewSignal, hasReviewSignalLine } from "./public-guards.js";
-
-export interface PublicReviewOutput {
-  body: string;
-  usable: boolean;
-  filtered: boolean;
-  removedParagraphs: number;
-}
 
 export function reviewConclusion(
   modelConclusion: "success" | "failure",
@@ -17,150 +9,34 @@ export function reviewConclusion(
   return modelConclusion === "success" && usable && delivered ? "success" : "failure";
 }
 
-const GENERIC_FAILURE =
-  "Elek could not complete this review run. See the workflow logs for details.";
-const GENERIC_INTERNAL_ONLY =
-  "Elek completed the model run, but the model did not return a usable public review. No public findings were posted from that response.";
-
-export function preparePublicReviewOutput(
-  output: string,
-  conclusion: "success" | "failure",
-): PublicReviewOutput {
-  const safe = sanitize(output).trim();
-  if (conclusion === "failure") {
-    return {
-      body: GENERIC_FAILURE,
-      usable: false,
-      filtered: safe.length > 0,
-      removedParagraphs: safe ? splitParagraphs(safe).length : 0,
-    };
-  }
-
-  const paragraphs = splitParagraphs(safe);
-  const kept: string[] = [];
-  let removedParagraphs = 0;
-  let filtered = false;
-
-  for (const paragraph of paragraphs) {
-    if (!hasInternalDeliveryMarker(paragraph)) {
-      kept.push(paragraph);
-      continue;
-    }
-
-    filtered = true;
-    const cleaned = paragraph
-      .split("\n")
-      .filter((line) => !hasInternalDeliveryMarker(line))
-      .join("\n")
-      .trim();
-    if (cleaned && hasReviewSignal(cleaned)) {
-      kept.push(cleaned);
-    } else {
-      removedParagraphs++;
-    }
-  }
-
-  const preludeStripped = stripNonReviewPrelude(kept);
-  if (preludeStripped.filtered) {
-    filtered = true;
-    removedParagraphs += preludeStripped.removedParagraphs;
-  }
-
-  const footerStripped = stripHostManagedFooter(preludeStripped.paragraphs);
-  if (footerStripped.filtered) {
-    filtered = true;
-    removedParagraphs += footerStripped.removedParagraphs;
-  }
-
-  const body = footerStripped.paragraphs.join("\n\n").trim();
-  if (!body || !hasReviewSignal(body) || hasMergeApprovalLanguage(body)) {
-    return {
-      body: GENERIC_INTERNAL_ONLY,
-      usable: false,
-      filtered: true,
-      removedParagraphs: Math.max(removedParagraphs, paragraphs.length),
-    };
-  }
-
-  return {
-    body,
-    usable: true,
-    filtered,
-    removedParagraphs,
-  };
+export function unavailableReview(conclusion: "success" | "failure") {
+  const body = conclusion === "failure"
+    ? "Elek could not complete this review run. See the workflow logs for details."
+    : "Elek received no usable review from the model. No findings were posted.";
+  return { body, usable: false, filtered: true, inline: [] };
 }
 
-function splitParagraphs(text: string): string[] {
-  return text
-    .replace(/\r\n/g, "\n")
-    .split(/\n{2,}/)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean);
-}
-
-function stripNonReviewPrelude(paragraphs: string[]): {
-  paragraphs: string[];
-  filtered: boolean;
-  removedParagraphs: number;
-} {
-  const firstReviewParagraph = paragraphs.findIndex(hasReviewSignal);
-  if (firstReviewParagraph < 0) {
-    return { paragraphs, filtered: false, removedParagraphs: 0 };
-  }
-
-  const stripped = paragraphs.slice(firstReviewParagraph);
-  let trimmedFirstLinePrelude = false;
-  const first = stripped[0];
-  if (first) {
-    stripped[0] = stripLeadingLinesBeforeReviewSignal(first);
-    trimmedFirstLinePrelude = stripped[0] !== first;
-  }
-
-  return {
-    paragraphs: stripped.filter(Boolean),
-    filtered: firstReviewParagraph > 0 || trimmedFirstLinePrelude,
-    removedParagraphs: firstReviewParagraph,
-  };
-}
-
-function stripLeadingLinesBeforeReviewSignal(paragraph: string): string {
-  const lines = paragraph.split("\n");
-  const firstReviewLine = lines.findIndex(hasReviewSignalLine);
-  if (firstReviewLine <= 0) return paragraph;
-  return lines.slice(firstReviewLine).join("\n").trim();
-}
-
-function stripHostManagedFooter(paragraphs: string[]): {
-  paragraphs: string[];
-  filtered: boolean;
-  removedParagraphs: number;
-} {
-  const stripped = [...paragraphs];
-  let removedParagraphs = 0;
-  while (stripped.length > 0 && isHostManagedFooterParagraph(stripped[stripped.length - 1])) {
-    stripped.pop();
-    removedParagraphs++;
-  }
-  return {
-    paragraphs: stripped,
-    filtered: removedParagraphs > 0,
-    removedParagraphs,
-  };
-}
-
-function isHostManagedFooterParagraph(paragraph: string): boolean {
-  const lines = paragraph
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-  return lines.length > 0 && lines.every(isHostManagedFooterLine);
+export function publicFinding(markdown: string): string | undefined {
+  const body = sanitize(markdown).trim();
+  if (hasInternalDeliveryMarker(body) || hasMergeApprovalLanguage(body)) return;
+  if (/<!--\s*elek-(?:bot|finding)\b/i.test(body)) return;
+  if (body.split("\n").some(line => isHostManagedFooterLine(line.trim()))) return;
+  return body;
 }
 
 function isHostManagedFooterLine(line: string): boolean {
   return (
     /^_?(?:estimated\s+)?token\s+usage:\s+.+_?$/i.test(line) ||
     /^\[view run\]\(https?:\/\/[^)]+\/actions\/runs\/[^)]+\)$/i.test(line) ||
-    /^_?\*?.+?\s+·\s+\[view run\]\(https?:\/\/[^)]+\/actions\/runs\/[^)]+\)\*?_?$/i.test(line) ||
-    /^<!--\s*elek-bot(?::[^>]*)?\s*-->$/i.test(line)
+    /^_?\*?.+?\s+·\s+\[view run\]\(https?:\/\/[^)]+\/actions\/runs\/[^)]+\)\*?_?$/i.test(line)
   );
+}
+
+function hasMergeApprovalLanguage(text: string): boolean {
+  const normalized = text.toLowerCase();
+  if (/\b(?:lgtm|ship it)\b/.test(normalized)) return true;
+  if (/\bsafe to merge\b/.test(normalized) && !/\b(?:not|never|isn't|is not|cannot be|should not be|unsafe)\s+safe to merge\b/.test(normalized)) {
+    return true;
+  }
+  return false;
 }

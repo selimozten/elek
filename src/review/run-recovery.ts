@@ -14,6 +14,8 @@ export async function runPiWithTransientRecovery(
     usage: {
       inputTokens: first.usage.inputTokens + second.usage.inputTokens,
       outputTokens: first.usage.outputTokens + second.usage.outputTokens,
+      ...(first.usage.costUsd !== undefined && second.usage.costUsd !== undefined
+        ? { costUsd: first.usage.costUsd + second.usage.costUsd } : {}),
       estimated: first.usage.estimated || second.usage.estimated,
     },
   };
